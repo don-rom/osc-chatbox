@@ -9,7 +9,7 @@ pkgver=0.1.3
 pkgrel=1
 pkgdesc="VRChat OSC Chatbox companion for Linux (локальна збірка)"
 arch=('x86_64')
-url="https://github.com/lemonxah/osc-chatbox"
+url="https://github.com/don-rom/osc-chatbox"
 license=('MIT')
 depends=(
     'qt6-base'
@@ -18,7 +18,7 @@ depends=(
 )
 optdepends=(
     'playerctl: показ поточного треку в модулі «Музика»'
-    'python: голосовий перекладач (потрібна тека VRC-Translator)'
+    'python: голосовий перекладач (потрібен https://github.com/don-rom/osc-translator-vrc-linux)'
 )
 makedepends=(
     'rust'

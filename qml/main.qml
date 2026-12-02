@@ -1245,14 +1245,14 @@ ApplicationWindow {
                     }
 
                     Section {
-                        title: "Розташування VRC-Translator"
+                        title: "Розташування перекладача (VRC-Translator)"
                         ColumnLayout {
                             width: parent.width
                             spacing: 6
                             ThemedField {
                                 Layout.fillWidth: true
                                 text: controller.translator_project_dir
-                                placeholderText: "/шлях/до/VRC-Translator"
+                                placeholderText: "/шлях/до/osc-translator-vrc-linux"
                                 onTextChanged: {
                                     controller.translator_project_dir = text
                                     scheduleApply()

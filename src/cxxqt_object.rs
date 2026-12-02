@@ -113,17 +113,20 @@ use crate::orchestrator::Orchestrator;
 /// Типове розташування VRC-Translator поруч із цим проєктом.
 fn default_translator_dir() -> String {
     if let Ok(exe) = std::env::current_exe() {
-        // .../<щось>/VRC-Translator поруч із текою проєкту osc-chatbox
+        // Клон перекладача поруч із текою osc-chatbox. Після розділення на два
+        // репозиторії це osc-translator-vrc-linux; VRC-Translator — стара назва.
         for base in exe.ancestors().skip(1) {
-            let candidate = base.join("VRC-Translator");
-            if candidate.join("translate_bot.py").is_file() {
-                return candidate.display().to_string();
+            for name in ["osc-translator-vrc-linux", "VRC-Translator"] {
+                let candidate = base.join(name);
+                if candidate.join("translate_bot.py").is_file() {
+                    return candidate.display().to_string();
+                }
             }
         }
     }
-    // Інакше — типове місце клону репозиторію (див. README).
+    // Інакше — типове місце клону перекладача (див. README).
     let home = std::env::var("HOME").unwrap_or_default();
-    format!("{home}/osc-translator-vrc-linux/VRC-Translator")
+    format!("{home}/osc-translator-vrc-linux")
 }
 
 pub struct ChatboxControllerRust {
