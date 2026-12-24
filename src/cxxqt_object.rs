@@ -354,7 +354,7 @@ impl qobject::ChatboxController {
     }
 
     pub fn refresh_hw_options(mut self: Pin<&mut Self>) {
-        use crate::modules::stats::StatsModule;
+        use crate::modules::stats::{StatsModule, CPU_DRIVERS, FAN_DRIVERS, GPU_DRIVERS};
         let hwmons = StatsModule::list_hwmons();
         let hwmon_str = hwmons.iter()
             .map(|(id, dir)| format!("{}:{}", id, dir))
@@ -362,11 +362,11 @@ impl qobject::ChatboxController {
             .join(";");
         self.as_mut().set_stats_hwmon_list(QString::from(&hwmon_str));
 
-        let cpu = StatsModule::migrate_hwmon(&self.stats_cpu_temp_hwmon().to_string());
+        let cpu = StatsModule::migrate_hwmon(&self.stats_cpu_temp_hwmon().to_string(), CPU_DRIVERS);
         self.as_mut().set_stats_cpu_temp_hwmon(QString::from(&cpu));
-        let gpu = StatsModule::migrate_hwmon(&self.stats_gpu_temp_hwmon().to_string());
+        let gpu = StatsModule::migrate_hwmon(&self.stats_gpu_temp_hwmon().to_string(), GPU_DRIVERS);
         self.as_mut().set_stats_gpu_temp_hwmon(QString::from(&gpu));
-        let fan = StatsModule::migrate_hwmon(&self.stats_fan_hwmon().to_string());
+        let fan = StatsModule::migrate_hwmon(&self.stats_fan_hwmon().to_string(), FAN_DRIVERS);
         self.as_mut().set_stats_fan_hwmon(QString::from(&fan));
 
         let cards = StatsModule::list_gpu_cards();

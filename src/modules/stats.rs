@@ -56,6 +56,25 @@ fn stable_ids(mut found: Vec<(String, String)>) -> Vec<(String, String)> {
     found
 }
 
+/// Драйвери датчиків за призначенням, у порядку переваги (збіг за початком).
+pub const CPU_DRIVERS: &[&str] = &["k10temp", "zenpower", "coretemp"];
+pub const GPU_DRIVERS: &[&str] = &["amdgpu", "nouveau", "xe", "i915"];
+pub const FAN_DRIVERS: &[&str] = &["nct", "it87", "it86", "asusec", "thinkpad"];
+
+fn migrate(saved: &str, drivers: &[&str], ids: &[(String, String)]) -> String {
+    let is_number = saved
+        .strip_prefix("hwmon")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !is_number {
+        return saved.to_string();
+    }
+    drivers
+        .iter()
+        .find_map(|driver| ids.iter().find(|(id, _)| id.starts_with(driver)))
+        .map(|(id, _)| id.clone())
+        .unwrap_or_default()
+}
+
 impl StatsModule {
     pub fn new() -> Self {
         Self {
@@ -119,12 +138,10 @@ impl StatsModule {
         Self::hwmon_ids()
     }
 
-    /// Старі налаштування зберігали «hwmon3» — перевести в стабільний id.
-    pub fn migrate_hwmon(saved: &str) -> String {
-        Self::hwmon_ids()
-            .into_iter()
-            .find(|(_, dir)| dir == saved)
-            .map_or_else(|| saved.to_string(), |(id, _)| id)
+    /// Старі налаштування зберігали «hwmon3». Який датчик тоді мав цей номер,
+    /// уже не дізнатись, тож вибираємо за призначенням, а не за номером.
+    pub fn migrate_hwmon(saved: &str, drivers: &[&str]) -> String {
+        migrate(saved, drivers, &Self::hwmon_ids())
     }
 
     /// Тека hwmonN для збереженого id; сам id, якщо датчика зараз немає.
@@ -345,6 +362,20 @@ mod tests {
 
 #[cfg(test)]
 mod detect_tests {
+    #[test]
+    fn old_hwmon_number_is_replaced_by_purpose() {
+        use super::{migrate, CPU_DRIVERS, FAN_DRIVERS, GPU_DRIVERS};
+        // hwmon1 зараз — пам'ять, хоча колись під цим номером був процесор
+        let ids: Vec<_> = [("amdgpu", "hwmon5"), ("k10temp", "hwmon4"), ("spd5118", "hwmon1")]
+            .map(|(id, dir)| (id.to_string(), dir.to_string()))
+            .to_vec();
+        assert_eq!(migrate("hwmon1", CPU_DRIVERS, &ids), "k10temp");
+        assert_eq!(migrate("hwmon1", GPU_DRIVERS, &ids), "amdgpu");
+        assert_eq!(migrate("hwmon1", FAN_DRIVERS, &ids), "", "краще нічого, ніж чужий датчик");
+        assert_eq!(migrate("spd5118", CPU_DRIVERS, &ids), "spd5118", "вибір людини не чіпаємо");
+        assert_eq!(migrate("", CPU_DRIVERS, &ids), "");
+    }
+
     #[test]
     fn hwmon_ids_do_not_depend_on_boot_order() {
         let ids = |list: &[(&str, &str)]| -> Vec<String> {
