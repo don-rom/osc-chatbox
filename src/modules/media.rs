@@ -159,9 +159,13 @@ impl Module for MediaModule {
         let pos = format_time(info.position_us);
         let dur = format_time(info.length_us);
 
-        Some(format!(
-            "{icon} {} - {}\n{bar} {pos}/{dur}",
-            info.artist, info.title
-        ))
+        // У відео з браузера виконавця часто немає — тоді без зайвого « - ».
+        let track = [info.artist.as_str(), info.title.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" - ");
+
+        Some(format!("{icon} {track}\n{bar} {pos}/{dur}"))
     }
 }

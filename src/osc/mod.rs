@@ -6,7 +6,7 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 /// Ліміт чатбоксу VRChat. Два останні символи резервуємо під службовий
 /// суфікс, тому корисного тексту — 142.
 pub const CHATBOX_LIMIT: usize = 144;
-const TEXT_LIMIT: usize = CHATBOX_LIMIT - 2;
+pub const TEXT_LIMIT: usize = CHATBOX_LIMIT - 2;
 
 pub struct OscClient {
     socket: UdpSocket,

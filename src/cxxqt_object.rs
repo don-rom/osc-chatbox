@@ -283,6 +283,7 @@ impl qobject::ChatboxController {
         let inner = get_inner(self.as_mut().rust_mut());
         inner.orchestrator = None;
         self.as_mut().set_running(false);
+        self.as_mut().clear_translator_state();
         self.as_mut().set_last_output(QString::from(&msg));
     }
 
@@ -338,6 +339,12 @@ impl qobject::ChatboxController {
         }
     }
 
+    /// Перекладач не працює — старий стан («мікрофон увімкнено») був би неправдою.
+    fn clear_translator_state(mut self: Pin<&mut Self>) {
+        self.as_mut().set_translator_status(QString::from(""));
+        self.as_mut().set_translator_preview(QString::from(""));
+    }
+
     /// «Я тут» — ручне скидання таймера AFK.
     pub fn poke_activity(self: Pin<&mut Self>) {
         let inner = get_inner(self.rust_mut());
@@ -350,10 +357,17 @@ impl qobject::ChatboxController {
         use crate::modules::stats::StatsModule;
         let hwmons = StatsModule::list_hwmons();
         let hwmon_str = hwmons.iter()
-            .map(|(id, name)| format!("{}:{}", id, name))
+            .map(|(id, dir)| format!("{}:{}", id, dir))
             .collect::<Vec<_>>()
             .join(";");
         self.as_mut().set_stats_hwmon_list(QString::from(&hwmon_str));
+
+        let cpu = StatsModule::migrate_hwmon(&self.stats_cpu_temp_hwmon().to_string());
+        self.as_mut().set_stats_cpu_temp_hwmon(QString::from(&cpu));
+        let gpu = StatsModule::migrate_hwmon(&self.stats_gpu_temp_hwmon().to_string());
+        self.as_mut().set_stats_gpu_temp_hwmon(QString::from(&gpu));
+        let fan = StatsModule::migrate_hwmon(&self.stats_fan_hwmon().to_string());
+        self.as_mut().set_stats_fan_hwmon(QString::from(&fan));
 
         let cards = StatsModule::list_gpu_cards();
         self.as_mut().set_stats_gpu_card_list(QString::from(&cards.join(";")));
@@ -374,8 +388,8 @@ impl qobject::ChatboxController {
         self.as_mut().set_translator_status(QString::from(&msg));
     }
 
-    pub fn apply_settings(self: Pin<&mut Self>) {
-        let inner = get_inner(self.rust_mut());
+    pub fn apply_settings(mut self: Pin<&mut Self>) {
+        let inner = get_inner(self.as_mut().rust_mut());
         let status_enabled = inner.status_enabled;
         let status_lines: [String; 6] = [
             inner.status_line1.to_string(),
@@ -455,6 +469,7 @@ impl qobject::ChatboxController {
             orch.heartrate.set_enabled(heartrate_enabled);
             orch.heartrate.set_token(heartrate_token);
 
+            let was_enabled = orch.translator.enabled();
             orch.translator.set_enabled(tr_enabled);
             orch.translator.set_config(tr_cfg);
             orch.translator.set_show_original(tr_show_original);
@@ -462,6 +477,9 @@ impl qobject::ChatboxController {
             // Запуск/зупинка/перезапуск дочірнього процесу — тут, бо саме сюди
             // стікаються всі зміни налаштувань. Метод ідемпотентний.
             orch.translator.sync_process();
+            if was_enabled && !tr_enabled {
+                self.clear_translator_state();
+            }
         }
     }
 }

@@ -226,6 +226,17 @@ ApplicationWindow {
         interval: 250
         onTriggered: { controller.applySettings(); saveSettings() }
     }
+    // Зберегти одразу: Запустити й закриття вікна не чекають applyTimer, і
+    // зміни за останні 250 мс губилися.
+    function flushSettings() {
+        applyTimer.stop()
+        saveSettings()
+    }
+    onClosing: {
+        flushSettings()
+        // Прибрати свій текст із чатбоксу і зупинити перекладач.
+        if (controller.running) controller.stop()
+    }
     function scheduleApply() {
         if (loading) return
         applyTimer.restart()
@@ -295,7 +306,7 @@ ApplicationWindow {
             var sep = items[i].indexOf(":")
             var id = sep >= 0 ? items[i].substring(0, sep) : items[i]
             var nm = sep >= 0 ? items[i].substring(sep + 1) : ""
-            out.push({ id: id, label: nm ? (nm + "  (" + id + ")") : id })
+            out.push({ id: id, label: nm ? (id + "  (" + nm + ")") : id })
         }
         return out
     }
@@ -525,7 +536,7 @@ ApplicationWindow {
                             if (controller.running) {
                                 controller.stop()
                             } else {
-                                loadSettings()
+                                flushSettings()
                                 controller.start()
                             }
                         }
@@ -1126,13 +1137,17 @@ ApplicationWindow {
                                 ThemedField {
                                     Layout.preferredWidth: 70
                                     text: controller.translator_src_lang
-                                    onTextChanged: { controller.translator_src_lang = text; scheduleApply() }
+                                    // Не onTextChanged: перекладач перезапускався б на
+                                    // кожній літері, ще й з недописаним кодом мови.
+                                    onEditingFinished: { controller.translator_src_lang = text.trim(); scheduleApply() }
                                 }
                                 Label { text: "перекладати на:"; color: theme.text }
                                 ThemedField {
                                     Layout.preferredWidth: 70
                                     text: controller.translator_dest_lang
-                                    onTextChanged: { controller.translator_dest_lang = text; scheduleApply() }
+                                    // Не onTextChanged: перекладач перезапускався б на
+                                    // кожній літері, ще й з недописаним кодом мови.
+                                    onEditingFinished: { controller.translator_dest_lang = text.trim(); scheduleApply() }
                                 }
                                 Item { Layout.fillWidth: true }
                             }
@@ -1252,7 +1267,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 text: controller.translator_project_dir
                                 placeholderText: "/шлях/до/osc-translator-vrc-linux"
-                                onTextChanged: {
+                                onEditingFinished: {
                                     controller.translator_project_dir = text
                                     scheduleApply()
                                 }
@@ -1286,6 +1301,7 @@ ApplicationWindow {
         // Списки датчиків читаються з /sys — це дешево, тож наповнюємо одразу,
         // інакше збережений вибір нічому не відповідав би.
         controller.refreshHwOptions()
+        saveSettings()   // refreshHwOptions міг оновити старі назви датчиків
         // Якщо режим автовизначення увімкнений, а тексту ще немає — визначаємо
         // одразу, щоб функція працювала без ручного натискання кнопки.
         if (controller.stats_specs_auto && controller.stats_specs_detected === "") {

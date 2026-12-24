@@ -27,6 +27,14 @@ fn main() {
         engine
             .as_mut()
             .add_import_path(&QString::from("qrc:/qt/qml"));
+        // Без цього програма після помилки в QML лишалась працювати без вікна.
+        engine
+            .as_mut()
+            .on_object_creation_failed(|_, _| {
+                eprintln!("osc-chatbox: не вдалося завантажити інтерфейс, див. помилку вище");
+                std::process::exit(1);
+            })
+            .release();
         engine.load(&QUrl::from("qrc:/qt/qml/osc/chatbox/qml/main.qml"));
     }
 

@@ -39,6 +39,23 @@ fn read_hwmon(hwmon: &str, file: &str) -> Option<f32> {
     Some(val / 1000.0)
 }
 
+fn stable_ids(mut found: Vec<(String, String)>) -> Vec<(String, String)> {
+    found.sort_by_key(|(name, dir)| {
+        let number: u32 = dir.trim_start_matches("hwmon").parse().unwrap_or(u32::MAX);
+        (name.clone(), number)
+    });
+    let mut previous = String::new();
+    let mut nth = 1;
+    for (name, _) in &mut found {
+        nth = if *name == previous { nth + 1 } else { 1 };
+        previous = name.clone();
+        if nth > 1 {
+            name.push_str(&format!("#{nth}"));
+        }
+    }
+    found
+}
+
 impl StatsModule {
     pub fn new() -> Self {
         Self {
@@ -69,9 +86,9 @@ impl StatsModule {
     pub fn set_show_temps(&mut self, show: bool) { self.show_temps = show; }
     pub fn set_show_specs(&mut self, show: bool) { self.show_specs = show; }
 
-    pub fn set_cpu_temp_hwmon(&mut self, v: String) { self.cpu_temp_hwmon = v; }
-    pub fn set_gpu_temp_hwmon(&mut self, v: String) { self.gpu_temp_hwmon = v; }
-    pub fn set_fan_hwmon(&mut self, v: String) { self.fan_hwmon = v; }
+    pub fn set_cpu_temp_hwmon(&mut self, v: String) { self.cpu_temp_hwmon = Self::hwmon_dir(v); }
+    pub fn set_gpu_temp_hwmon(&mut self, v: String) { self.gpu_temp_hwmon = Self::hwmon_dir(v); }
+    pub fn set_fan_hwmon(&mut self, v: String) { self.fan_hwmon = Self::hwmon_dir(v); }
     pub fn set_gpu_card(&mut self, v: String) { self.gpu_card = v; }
     pub fn set_gpu_vram_total_gb(&mut self, v: f32) { self.gpu_vram_total_gb = v; }
     pub fn set_ram_total_gb(&mut self, v: f32) { self.ram_total_gb = v; }
@@ -80,20 +97,45 @@ impl StatsModule {
     pub fn set_specs_interval_secs(&mut self, v: u32) { self.specs_interval_secs = v.max(1); }
     pub fn set_specs_duration_secs(&mut self, v: u32) { self.specs_duration_secs = v.max(1); }
 
-    pub fn list_hwmons() -> Vec<(String, String)> {
-        let mut result = Vec::new();
+    /// Датчики як (стабільний id, тека hwmonN).
+    ///
+    /// Номер N ядро роздає в порядку завантаження драйверів, і після
+    /// перезавантаження hwmon3 може виявитись іншим датчиком. Тому id — це
+    /// назва драйвера («k10temp»), а для однакових — із номером («nvme#2»).
+    fn hwmon_ids() -> Vec<(String, String)> {
+        let mut found = Vec::new();
         if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
             for entry in entries.flatten() {
-                let path = entry.path();
-                if let Some(id) = path.file_name().and_then(|n| n.to_str()) {
-                    if let Ok(name) = fs::read_to_string(path.join("name")) {
-                        result.push((id.to_string(), name.trim().to_string()));
-                    }
+                let dir = entry.file_name().to_string_lossy().to_string();
+                if let Ok(name) = fs::read_to_string(entry.path().join("name")) {
+                    found.push((name.trim().to_string(), dir));
                 }
             }
         }
-        result.sort();
-        result
+        stable_ids(found)
+    }
+
+    pub fn list_hwmons() -> Vec<(String, String)> {
+        Self::hwmon_ids()
+    }
+
+    /// Старі налаштування зберігали «hwmon3» — перевести в стабільний id.
+    pub fn migrate_hwmon(saved: &str) -> String {
+        Self::hwmon_ids()
+            .into_iter()
+            .find(|(_, dir)| dir == saved)
+            .map_or_else(|| saved.to_string(), |(id, _)| id)
+    }
+
+    /// Тека hwmonN для збереженого id; сам id, якщо датчика зараз немає.
+    fn hwmon_dir(id: String) -> String {
+        if id.is_empty() {
+            return id;
+        }
+        Self::hwmon_ids()
+            .into_iter()
+            .find(|(known, _)| *known == id)
+            .map_or(id, |(_, dir)| dir)
     }
 
     pub fn list_gpu_cards() -> Vec<String> {
@@ -303,6 +345,25 @@ mod tests {
 
 #[cfg(test)]
 mod detect_tests {
+    #[test]
+    fn hwmon_ids_do_not_depend_on_boot_order() {
+        let ids = |list: &[(&str, &str)]| -> Vec<String> {
+            super::stable_ids(list.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect())
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        let expected = vec!["amdgpu", "k10temp", "nvme", "nvme#2"];
+        assert_eq!(
+            ids(&[("nvme", "hwmon0"), ("nvme", "hwmon1"), ("k10temp", "hwmon2"), ("amdgpu", "hwmon3")]),
+            expected
+        );
+        assert_eq!(
+            ids(&[("amdgpu", "hwmon0"), ("nvme", "hwmon10"), ("k10temp", "hwmon1"), ("nvme", "hwmon2")]),
+            expected
+        );
+    }
+
     #[test]
     fn xrandr_current_mode_marker_is_stripped() {
         // xrandr: «2560x1440    179.94*+»

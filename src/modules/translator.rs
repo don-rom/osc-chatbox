@@ -1,4 +1,5 @@
 use super::Module;
+use crate::osc::TEXT_LIMIT;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -443,9 +444,11 @@ impl Module for TranslatorModule {
         }
         out.push_str(&line.tr);
         if self.show_original && !line.src.is_empty() {
-            out.push_str("\n↳ (");
-            out.push_str(&line.src);
-            out.push(')');
+            let original = format!("\n↳ ({})", line.src);
+            // Не влазить — краще без оригіналу, ніж обрізаний посередині.
+            if out.chars().count() + original.chars().count() <= TEXT_LIMIT {
+                out.push_str(&original);
+            }
         }
         Some(out)
     }
@@ -601,6 +604,14 @@ mod tests {
 
         m.set_show_lang_tag(false);
         assert_eq!(m.tick().unwrap(), "Hello");
+    }
+
+    #[test]
+    fn original_is_dropped_when_it_does_not_fit() {
+        let mut m = module();
+        m.set_show_original(true);
+        m.shared.lock().unwrap().line = Some(line(&"a".repeat(80), &"б".repeat(80)));
+        assert_eq!(m.tick().unwrap(), "a".repeat(80));
     }
 
     #[test]
