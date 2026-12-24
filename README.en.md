@@ -54,6 +54,8 @@ sudo apt install clang qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
     qml6-module-qtqml-workerscript pciutils
 ```
 
+Ubuntu 24.04 (Qt 6.4) also needs `qml6-module-qt-labs-settings`.
+
 **Fedora (untested):**
 
 ```bash
@@ -95,10 +97,13 @@ osc-chatbox starts `translate_bot.py` as a child process with
 lines to stdout, which osc-chatbox formats and writes to the chatbox:
 
 ```json
-{"t": "line", "tr": "One, two, three.", "src": "Один, два, три.", "final": true}
+{"t": "line", "tr": "One, two, three.", "src": "Один, два, три.", "final": true, "ok": true}
 {"t": "status", "state": "ready", "text": "Parakeet TDT 0.6B v3 (GPU/Vulkan)"}
 {"t": "clear"}
 ```
+
+If translation failed, the line carries `"ok": false` and the original goes to
+the chatbox marked with ⚠.
 
 While the translator is active the other modules stay quiet, since the chatbox
 only holds 144 characters. Do not also run the translator through `start.sh`

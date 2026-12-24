@@ -52,6 +52,8 @@ sudo apt install clang qt6-base-dev qt6-declarative-dev qml6-module-qtquick \
     qml6-module-qtqml-workerscript pciutils
 ```
 
+На Ubuntu 24.04 (Qt 6.4) потрібен ще й `qml6-module-qt-labs-settings`.
+
 **Fedora (не перевірено):**
 
 ```bash
@@ -92,10 +94,13 @@ osc-chatbox запускає `translate_bot.py` дочірнім процесо�
 рядки JSON, які osc-chatbox форматує й пише в чатбокс:
 
 ```json
-{"t": "line", "tr": "One, two, three.", "src": "Один, два, три.", "final": true}
+{"t": "line", "tr": "One, two, three.", "src": "Один, два, три.", "final": true, "ok": true}
 {"t": "status", "state": "ready", "text": "Parakeet TDT 0.6B v3 (GPU/Vulkan)"}
 {"t": "clear"}
 ```
+
+Якщо переклад не вдався, рядок має `"ok": false`, а в чатбокс іде оригінал із
+позначкою ⚠.
 
 Поки перекладач активний, решта модулів мовчить, бо в чатбоксі лише 144
 символи. Не запускайте перекладач одночасно ще й через `start.sh`.

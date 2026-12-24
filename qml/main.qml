@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtCore
 import osc.chatbox
 
 ApplicationWindow {
@@ -36,9 +35,9 @@ ApplicationWindow {
         readonly property color warn: "#f0a92a"
     }
 
-    // ── Налаштування (QtCore.Settings; Qt.labs.settings оголошено застарілим
-    //    і буде прибрано з Qt — воно сипало попередженням на кожен запуск) ──
-    Settings {
+    // ── Налаштування. AppSettings — це Settings із QtCore, а на Qt до 6.5 із
+    //    Qt.labs.settings; потрібний файл вибирає build.rs ──
+    AppSettings {
         id: settings
         category: "osc_chatbox"
         property int windowWidth: 520

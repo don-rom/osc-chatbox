@@ -22,7 +22,11 @@ fn main() {
 
     let mut engine = QQmlApplicationEngine::new();
 
-    if let Some(engine) = engine.as_mut() {
+    if let Some(mut engine) = engine.as_mut() {
+        // До Qt 6.5 цього шляху немає серед типових, і AppSettings не знаходиться.
+        engine
+            .as_mut()
+            .add_import_path(&QString::from("qrc:/qt/qml"));
         engine.load(&QUrl::from("qrc:/qt/qml/osc/chatbox/qml/main.qml"));
     }
 

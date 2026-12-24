@@ -5,3 +5,5 @@
 /osc-chatbox/
 *.pkg.tar.zst
 *.qml.bak
+# генерує cxx-qt для редактора
+/.qmlls.ini

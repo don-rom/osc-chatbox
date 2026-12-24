@@ -1,4 +1,5 @@
 use super::Module;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,9 @@ use std::time::{Duration, Instant};
 const LINE_TTL: Duration = Duration::from_secs(12);
 /// Скільки рядків stderr тримати для показу помилки в UI.
 const STDERR_KEEP: usize = 12;
+/// Скільки рядків чекають на показ. Кожен займає один тик (1.5 с), тож без
+/// межі текст відставав би від мовлення дедалі більше.
+const QUEUE_MAX: usize = 8;
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TranslatorConfig {
@@ -23,10 +27,67 @@ pub struct TranslatorConfig {
     pub threshold: i32,
 }
 
+struct Line {
+    tr: String,
+    src: String,
+    /// false — Google недоступний, `tr` це той самий оригінал.
+    translated: bool,
+    /// Коли рядок став поточним.
+    since: Instant,
+    /// Чи вже пішов у чатбокс хоча б раз.
+    shown: bool,
+}
+
+enum Pending {
+    Line(Line),
+    Clear,
+}
+
+impl Shared {
+    fn push_line(&mut self, line: Line) {
+        if self.line.is_none() && self.queue.is_empty() {
+            self.line = Some(line);
+            return;
+        }
+        if self.queue.len() >= QUEUE_MAX {
+            self.queue.pop_front();
+        }
+        self.queue.push_back(Pending::Line(line));
+    }
+
+    fn push_clear(&mut self) {
+        if self.queue.is_empty() && self.line.as_ref().is_none_or(|l| l.shown) {
+            self.line = None;
+        } else {
+            self.queue.push_back(Pending::Clear);
+        }
+    }
+
+    /// Перейти до наступного рядка, якщо поточний уже показано.
+    fn advance(&mut self) {
+        while self.line.as_ref().is_none_or(|l| l.shown) {
+            match self.queue.pop_front() {
+                Some(Pending::Line(mut line)) => {
+                    line.since = Instant::now();
+                    self.line = Some(line);
+                }
+                // Якщо далі вже чекає новий рядок, порожній чатбокс між ними
+                // лише забрав би в нього тик.
+                Some(Pending::Clear) => self.line = None,
+                None => break,
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
-    /// (переклад, оригінал, коли отримано)
-    line: Option<(String, String, Instant)>,
+    /// Рядок, який зараз у чатбоксі (або піде туди на наступному тику).
+    line: Option<Line>,
+    /// Те, що прийшло, поки поточний рядок ще не показано. Бот віддає рядки
+    /// частіше, ніж іде тик, і без черги новий затирав би непоказаний.
+    queue: VecDeque<Pending>,
+    translate_down: bool,
     backend: String,
     mic_live: bool,
     stderr_tail: Vec<String>,
@@ -121,6 +182,9 @@ impl TranslatorModule {
         } else {
             "мікрофон вимкнено — перемкни в грі (V)"
         };
+        if sh.translate_down {
+            return format!("немає зв'язку з Google Translate — показую оригінал · {mic}");
+        }
         format!("{} · {}", sh.backend, mic)
     }
 
@@ -129,7 +193,7 @@ impl TranslatorModule {
         self.shared
             .lock()
             .ok()
-            .and_then(|sh| sh.line.as_ref().map(|(tr, src, _)| format!("{tr}\n{src}")))
+            .and_then(|sh| sh.line.as_ref().map(|l| format!("{}\n{}", l.tr, l.src)))
             .unwrap_or_default()
     }
 
@@ -261,6 +325,7 @@ impl TranslatorModule {
         }
         if let Ok(mut sh) = self.shared.lock() {
             sh.line = None;
+            sh.queue.clear();
             sh.backend.clear();
         }
     }
@@ -299,15 +364,26 @@ fn handle_message(shared: &Arc<Mutex<Shared>>, raw: &str) {
             let tr = v.get("tr").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let src = v.get("src").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if !tr.is_empty() || !src.is_empty() {
-                sh.line = Some((tr, src, Instant::now()));
+                // Старіший перекладач поля "ok" не шле — вважаємо перекладеним.
+                let translated = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
+                sh.push_line(Line {
+                    tr,
+                    src,
+                    translated,
+                    since: Instant::now(),
+                    shown: false,
+                });
             }
         }
-        Some("clear") => sh.line = None,
+        Some("clear") => sh.push_clear(),
         Some("status") => {
             let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
             match v.get("state").and_then(|x| x.as_str()) {
                 Some("ready") => sh.backend = text.to_string(),
                 Some("mic") => sh.mic_live = text == "live",
+                Some("translate") => sh.translate_down = text == "down",
+                // Бот пояснює, чому завершується, — це корисніше за код виходу.
+                Some("error") => sh.exited = Some(text.to_string()),
                 _ => {}
             }
         }
@@ -339,16 +415,22 @@ impl Module for TranslatorModule {
                 if let Ok(mut sh) = self.shared.lock() {
                     sh.exited.get_or_insert(why);
                     sh.line = None;
+                    sh.queue.clear();
                 }
                 self.child = None;
                 self.running_cfg = None;
             }
         }
 
-        let sh = self.shared.lock().ok()?;
-        let (tr, src, at) = sh.line.as_ref()?;
-        if at.elapsed() > LINE_TTL {
+        let mut sh = self.shared.lock().ok()?;
+        sh.advance();
+        let line = sh.line.as_mut()?;
+        if line.since.elapsed() > LINE_TTL {
             return None;
+        }
+        line.shown = true;
+        if !line.translated {
+            return Some(format!("⚠ [{}] {}", self.cfg.src_lang.to_uppercase(), line.src));
         }
 
         let mut out = String::new();
@@ -359,10 +441,10 @@ impl Module for TranslatorModule {
                 self.cfg.dest_lang.to_uppercase()
             ));
         }
-        out.push_str(tr);
-        if self.show_original && !src.is_empty() {
+        out.push_str(&line.tr);
+        if self.show_original && !line.src.is_empty() {
             out.push_str("\n↳ (");
-            out.push_str(src);
+            out.push_str(&line.src);
             out.push(')');
         }
         Some(out)
@@ -377,6 +459,82 @@ mod tests {
         Arc::new(Mutex::new(Shared::default()))
     }
 
+    fn line(tr: &str, src: &str) -> Line {
+        Line {
+            tr: tr.into(),
+            src: src.into(),
+            translated: true,
+            since: Instant::now(),
+            shown: false,
+        }
+    }
+
+    fn module() -> TranslatorModule {
+        let mut m = TranslatorModule::new();
+        m.set_enabled(true);
+        m.set_show_original(false);
+        m.set_show_lang_tag(false);
+        m
+    }
+
+    fn say(m: &TranslatorModule, text: &str) {
+        handle_message(&m.shared, &format!(r#"{{"t":"line","tr":"{text}","src":"x"}}"#));
+    }
+
+    #[test]
+    fn fast_lines_are_all_shown() {
+        let mut m = module();
+        for text in ["1", "2", "3"] {
+            say(&m, text);
+        }
+        handle_message(&m.shared, r#"{"t":"clear"}"#);
+        let seen: Vec<_> = (0..4).map(|_| m.tick()).collect();
+        assert_eq!(
+            seen,
+            vec![Some("1".into()), Some("2".into()), Some("3".into()), None]
+        );
+    }
+
+    #[test]
+    fn clear_between_phrases_does_not_cost_a_tick() {
+        let mut m = module();
+        say(&m, "1");
+        handle_message(&m.shared, r#"{"t":"clear"}"#);
+        say(&m, "2");
+        assert_eq!(m.tick().unwrap(), "1");
+        assert_eq!(m.tick().unwrap(), "2");
+        assert_eq!(m.tick().unwrap(), "2", "рядок стоїть, доки його не приберуть");
+    }
+
+    #[test]
+    fn queue_is_bounded_and_keeps_the_newest() {
+        let mut m = module();
+        for i in 0..50 {
+            say(&m, &i.to_string());
+        }
+        let seen: Vec<_> = (0..QUEUE_MAX + 1).filter_map(|_| m.tick()).collect();
+        assert_eq!(seen.len(), QUEUE_MAX + 1);
+        assert_eq!(seen.last().unwrap(), "49");
+    }
+
+    #[test]
+    fn untranslated_line_is_marked() {
+        let mut m = module();
+        m.set_config(TranslatorConfig {
+            src_lang: "uk".into(),
+            ..Default::default()
+        });
+        handle_message(&m.shared, r#"{"t":"line","tr":"Привіт","src":"Привіт","ok":false}"#);
+        assert_eq!(m.tick().unwrap(), "⚠ [UK] Привіт");
+    }
+
+    #[test]
+    fn bot_error_is_reported() {
+        let m = module();
+        handle_message(&m.shared, r#"{"t":"status","state":"error","text":"немає звуку"}"#);
+        assert_eq!(m.status_text(), "процес завершився: немає звуку");
+    }
+
     #[test]
     fn parses_line_and_clear() {
         let sh = shared();
@@ -386,10 +544,11 @@ mod tests {
         );
         {
             let g = sh.lock().unwrap();
-            let (tr, src, _) = g.line.as_ref().expect("рядок мав з'явитись");
-            assert_eq!(tr, "Hello");
-            assert_eq!(src, "Привіт");
+            let l = g.line.as_ref().expect("рядок мав з'явитись");
+            assert_eq!(l.tr, "Hello");
+            assert_eq!(l.src, "Привіт");
         }
+        sh.lock().unwrap().line.as_mut().unwrap().shown = true;
         handle_message(&sh, r#"{"t":"clear"}"#);
         assert!(sh.lock().unwrap().line.is_none(), "clear має прибрати рядок");
     }
@@ -419,7 +578,7 @@ mod tests {
             r#"{"t":"line","tr":"say \"hi\" \\ ok","src":"скажи «привіт»"}"#,
         );
         let g = sh.lock().unwrap();
-        assert_eq!(g.line.as_ref().unwrap().0, r#"say "hi" \ ok"#);
+        assert_eq!(g.line.as_ref().unwrap().tr, r#"say "hi" \ ok"#);
     }
 
     #[test]
@@ -431,8 +590,7 @@ mod tests {
             dest_lang: "en".into(),
             ..Default::default()
         });
-        m.shared.lock().unwrap().line =
-            Some(("Hello".into(), "Привіт".into(), Instant::now()));
+        m.shared.lock().unwrap().line = Some(line("Hello", "Привіт"));
 
         m.set_show_original(true);
         m.set_show_lang_tag(true);
@@ -449,11 +607,9 @@ mod tests {
     fn stale_line_is_dropped() {
         let mut m = TranslatorModule::new();
         m.set_enabled(true);
-        m.shared.lock().unwrap().line = Some((
-            "стара".into(),
-            "стара".into(),
-            Instant::now() - LINE_TTL - Duration::from_secs(1),
-        ));
+        let mut old = line("стара", "стара");
+        old.since = Instant::now() - LINE_TTL - Duration::from_secs(1);
+        m.shared.lock().unwrap().line = Some(old);
         assert!(m.tick().is_none(), "простроченим рядком не світимо");
     }
 
