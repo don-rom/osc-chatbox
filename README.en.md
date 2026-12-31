@@ -105,6 +105,11 @@ lines to stdout, which osc-chatbox formats and writes to the chatbox:
 If translation failed, the line carries `"ok": false` and the original goes to
 the chatbox marked with ⚠.
 
+During fast speech the phrases replace each other about every 1.5 s. To give
+people time to read them, set "Тримати фразу, с" (hold phrase, 0–15 s) in the
+"Перекладач" tab: waiting phrases are joined when they fit. The higher the
+number, the further the text falls behind the speech.
+
 While the translator is active the other modules stay quiet, since the chatbox
 only holds 144 characters. Do not also run the translator through `start.sh`
 at the same time.

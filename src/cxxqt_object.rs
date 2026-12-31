@@ -52,6 +52,7 @@ pub mod qobject {
         #[qproperty(QString, translator_model)]
         #[qproperty(QString, translator_mode)]
         #[qproperty(i32, translator_threshold)]
+        #[qproperty(i32, translator_hold_secs)]
         #[qproperty(bool, translator_show_original)]
         #[qproperty(bool, translator_show_lang_tag)]
         #[qproperty(QString, translator_status)]
@@ -174,6 +175,7 @@ pub struct ChatboxControllerRust {
     translator_model: QString,
     translator_mode: QString,
     translator_threshold: i32,
+    translator_hold_secs: i32,
     translator_show_original: bool,
     translator_show_lang_tag: bool,
     translator_status: QString,
@@ -231,6 +233,7 @@ impl Default for ChatboxControllerRust {
             translator_model: QString::from("parakeet-tdt-0.6b-v3-q8_0"),
             translator_mode: QString::from("realtime"),
             translator_threshold: 800,
+            translator_hold_secs: 0,
             translator_show_original: true,
             translator_show_lang_tag: true,
             translator_status: QString::from(""),
@@ -435,6 +438,7 @@ impl qobject::ChatboxController {
             threshold: inner.translator_threshold,
         };
         let tr_enabled = inner.translator_enabled;
+        let tr_hold = inner.translator_hold_secs.clamp(0, 15) as u64;
         let tr_show_original = inner.translator_show_original;
         let tr_show_lang_tag = inner.translator_show_lang_tag;
 
@@ -472,6 +476,7 @@ impl qobject::ChatboxController {
             let was_enabled = orch.translator.enabled();
             orch.translator.set_enabled(tr_enabled);
             orch.translator.set_config(tr_cfg);
+            orch.translator.set_hold_secs(tr_hold);
             orch.translator.set_show_original(tr_show_original);
             orch.translator.set_show_lang_tag(tr_show_lang_tag);
             // Запуск/зупинка/перезапуск дочірнього процесу — тут, бо саме сюди

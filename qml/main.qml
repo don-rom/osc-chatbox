@@ -98,6 +98,7 @@ ApplicationWindow {
         property string translatorModel: "parakeet-tdt-0.6b-v3-q8_0"
         property string translatorMode: "realtime"
         property int translatorThreshold: 800
+        property int translatorHoldSecs: 0
         property bool translatorShowOriginal: true
         property bool translatorShowLangTag: true
     }
@@ -160,6 +161,7 @@ ApplicationWindow {
         controller.translator_model = settings.translatorModel
         controller.translator_mode = settings.translatorMode
         controller.translator_threshold = settings.translatorThreshold
+        controller.translator_hold_secs = settings.translatorHoldSecs
         controller.translator_show_original = settings.translatorShowOriginal
         controller.translator_show_lang_tag = settings.translatorShowLangTag
         loading = false
@@ -214,6 +216,7 @@ ApplicationWindow {
         settings.translatorModel = controller.translator_model
         settings.translatorMode = controller.translator_mode
         settings.translatorThreshold = controller.translator_threshold
+        settings.translatorHoldSecs = controller.translator_hold_secs
         settings.translatorShowOriginal = controller.translator_show_original
         settings.translatorShowLangTag = controller.translator_show_lang_tag
     }
@@ -1231,6 +1234,24 @@ ApplicationWindow {
                         ColumnLayout {
                             width: parent.width
                             spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: "Тримати фразу, с:"; color: theme.text }
+                                ThemedSpin {
+                                    value: controller.translator_hold_secs
+                                    from: 0; to: 15
+                                    onValueChanged: {
+                                        controller.translator_hold_secs = value
+                                        scheduleApply()
+                                    }
+                                }
+                                Hint { text: "0 — без затримки" }
+                            }
+                            Hint {
+                                text: "Скільки щонайменше кожна фраза лишається в чаті, щоб її встигли "
+                                    + "прочитати. Фрази, що чекають, з'єднуються, якщо вміщуються. Що "
+                                    + "більше число, то більше текст відстає від швидкого мовлення."
+                            }
                             ThemedCheck {
                                 text: "Показувати оригінал під перекладом"
                                 checked: controller.translator_show_original

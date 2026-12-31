@@ -16,6 +16,13 @@ const STDERR_KEEP: usize = 12;
 /// Скільки рядків чекають на показ. Кожен займає один тик (1.5 с), тож без
 /// межі текст відставав би від мовлення дедалі більше.
 const QUEUE_MAX: usize = 8;
+/// Те саме, коли фрази навмисно тримаються довше: черга не має відставати від
+/// мовлення більше, ніж приблизно на стільки.
+const LAG_MAX_SECS: u64 = 30;
+/// Тик приходить не рівно за 1.5 с. Без запасу «3 с» часом ставали б 4.5.
+const TICK_SLACK: Duration = Duration::from_millis(100);
+/// Місце під мітку «🌐 [UK➔EN] » і дужки оригіналу при склеюванні фраз.
+const FORMAT_RESERVE: usize = 20;
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TranslatorConfig {
@@ -35,8 +42,8 @@ struct Line {
     translated: bool,
     /// Коли рядок став поточним.
     since: Instant,
-    /// Чи вже пішов у чатбокс хоча б раз.
-    shown: bool,
+    /// Коли рядок уперше пішов у чатбокс.
+    shown_at: Option<Instant>,
 }
 
 enum Pending {
@@ -50,14 +57,54 @@ impl Shared {
             self.line = Some(line);
             return;
         }
-        if self.queue.len() >= QUEUE_MAX {
+        while self.waiting_lines() >= self.queue_max() {
             self.queue.pop_front();
         }
         self.queue.push_back(Pending::Line(line));
     }
 
+    fn waiting_lines(&self) -> usize {
+        self.queue.iter().filter(|p| matches!(p, Pending::Line(_))).count()
+    }
+
+    fn queue_max(&self) -> usize {
+        match LAG_MAX_SECS.checked_div(self.hold.as_secs()) {
+            Some(n) => (n as usize).clamp(2, QUEUE_MAX),
+            None => QUEUE_MAX,
+        }
+    }
+
+    /// Поточного рядка немає або він провисів належний час.
+    fn current_done(&self) -> bool {
+        self.line.as_ref().is_none_or(|l| {
+            l.shown_at.is_some_and(|t| t.elapsed() + TICK_SLACK >= self.hold)
+        })
+    }
+
+    /// Доклеїти до рядка наступні з черги, доки все вміщується в чатбокс: коли
+    /// фрази чекають, показати дві разом краще, ніж відставати чи губити.
+    fn join_waiting(&mut self, line: &mut Line) {
+        let len = |l: &Line| {
+            l.tr.chars().count() + if self.show_original { l.src.chars().count() } else { 0 }
+        };
+        loop {
+            let next = self.queue.iter().position(|p| matches!(p, Pending::Line(_)));
+            let Some(i) = next else { return };
+            let Pending::Line(l) = &self.queue[i] else { return };
+            let fits = len(line) + len(l) + 2 + FORMAT_RESERVE <= TEXT_LIMIT;
+            if !(line.translated && l.translated && fits) {
+                return;
+            }
+            // Разом із рядком забираємо й «clear», що стояли перед ним.
+            if let Some(Pending::Line(l)) = self.queue.drain(..=i).next_back() {
+                line.tr = format!("{} {}", line.tr, l.tr);
+                line.src = format!("{} {}", line.src, l.src).trim().to_string();
+            }
+        }
+    }
+
     fn push_clear(&mut self) {
-        if self.queue.is_empty() && self.line.as_ref().is_none_or(|l| l.shown) {
+        if self.queue.is_empty() && self.current_done() {
             self.line = None;
         } else {
             self.queue.push_back(Pending::Clear);
@@ -66,9 +113,12 @@ impl Shared {
 
     /// Перейти до наступного рядка, якщо поточний уже показано.
     fn advance(&mut self) {
-        while self.line.as_ref().is_none_or(|l| l.shown) {
+        while self.current_done() {
             match self.queue.pop_front() {
                 Some(Pending::Line(mut line)) => {
+                    if !self.hold.is_zero() {
+                        self.join_waiting(&mut line);
+                    }
                     line.since = Instant::now();
                     self.line = Some(line);
                 }
@@ -88,6 +138,9 @@ struct Shared {
     /// Те, що прийшло, поки поточний рядок ще не показано. Бот віддає рядки
     /// частіше, ніж іде тик, і без черги новий затирав би непоказаний.
     queue: VecDeque<Pending>,
+    /// Скільки щонайменше тримати кожен рядок; нуль — до наступного тику.
+    hold: Duration,
+    show_original: bool,
     translate_down: bool,
     backend: String,
     mic_live: bool,
@@ -99,6 +152,7 @@ pub struct TranslatorModule {
     enabled: bool,
     show_original: bool,
     show_lang_tag: bool,
+    hold: Duration,
     cfg: TranslatorConfig,
     /// Конфіг, з яким реально запущено дитину. Якщо відрізняється — перезапуск.
     running_cfg: Option<TranslatorConfig>,
@@ -113,6 +167,7 @@ impl TranslatorModule {
             enabled: false,
             show_original: true,
             show_lang_tag: true,
+            hold: Duration::ZERO,
             cfg: TranslatorConfig::default(),
             running_cfg: None,
             child: None,
@@ -131,6 +186,10 @@ impl TranslatorModule {
 
     pub fn set_show_lang_tag(&mut self, v: bool) {
         self.show_lang_tag = v;
+    }
+
+    pub fn set_hold_secs(&mut self, secs: u64) {
+        self.hold = Duration::from_secs(secs);
     }
 
     fn python(dir: &str) -> PathBuf {
@@ -372,7 +431,7 @@ fn handle_message(shared: &Arc<Mutex<Shared>>, raw: &str) {
                     src,
                     translated,
                     since: Instant::now(),
-                    shown: false,
+                    shown_at: None,
                 });
             }
         }
@@ -424,12 +483,16 @@ impl Module for TranslatorModule {
         }
 
         let mut sh = self.shared.lock().ok()?;
+        sh.hold = self.hold;
+        sh.show_original = self.show_original;
         sh.advance();
         let line = sh.line.as_mut()?;
-        if line.since.elapsed() > LINE_TTL {
+        // Показ починається на тик пізніше за `since`, тож із запасом: інакше
+        // довго триманий рядок зникав би перед самою зміною.
+        if line.since.elapsed() > LINE_TTL.max(self.hold + Duration::from_secs(2)) {
             return None;
         }
-        line.shown = true;
+        line.shown_at.get_or_insert_with(Instant::now);
         if !line.translated {
             return Some(format!("⚠ [{}] {}", self.cfg.src_lang.to_uppercase(), line.src));
         }
@@ -468,7 +531,7 @@ mod tests {
             src: src.into(),
             translated: true,
             since: Instant::now(),
-            shown: false,
+            shown_at: None,
         }
     }
 
@@ -520,6 +583,68 @@ mod tests {
         assert_eq!(seen.last().unwrap(), "49");
     }
 
+    /// Ніби поточний рядок уже провисів стільки секунд.
+    fn age(m: &TranslatorModule, secs: u64) {
+        let mut sh = m.shared.lock().unwrap();
+        sh.line.as_mut().unwrap().shown_at = Instant::now().checked_sub(Duration::from_secs(secs));
+    }
+
+    #[test]
+    fn held_line_waits_before_next_or_clear() {
+        let mut m = module();
+        m.set_hold_secs(4);
+        say(&m, "1");
+        assert_eq!(m.tick().unwrap(), "1");
+        say(&m, "2");
+        assert_eq!(m.tick().unwrap(), "1", "ще не провисів 4 с");
+        age(&m, 4);
+        assert_eq!(m.tick().unwrap(), "2");
+        handle_message(&m.shared, r#"{"t":"clear"}"#);
+        assert_eq!(m.tick().unwrap(), "2", "clear теж чекає");
+        age(&m, 4);
+        assert_eq!(m.tick(), None);
+    }
+
+    #[test]
+    fn waiting_lines_are_joined_when_they_fit() {
+        let mut m = module();
+        m.set_hold_secs(4);
+        say(&m, "0");
+        m.tick();
+        let long = "а".repeat(TEXT_LIMIT - FORMAT_RESERVE);
+        for text in ["1", "2", &long] {
+            say(&m, text);
+        }
+        age(&m, 4);
+        assert_eq!(m.tick().unwrap(), "1 2");
+        age(&m, 4);
+        assert_eq!(m.tick().unwrap(), long);
+    }
+
+    #[test]
+    fn longest_hold_has_no_blank_tick() {
+        let mut m = module();
+        m.set_hold_secs(15);
+        say(&m, "1");
+        // Рядок прийшов одразу після тику, тож показали його на 1.5 с пізніше.
+        m.shared.lock().unwrap().line.as_mut().unwrap().since =
+            Instant::now().checked_sub(Duration::from_millis(15_500)).unwrap();
+        age(&m, 14);
+        assert_eq!(m.tick().unwrap(), "1", "ще не провисів 15 с");
+    }
+
+    #[test]
+    fn long_hold_shortens_the_queue() {
+        let mut m = module();
+        m.set_hold_secs(10);
+        say(&m, "0");
+        m.tick();
+        for _ in 0..20 {
+            say(&m, "x");
+        }
+        assert_eq!(m.shared.lock().unwrap().waiting_lines(), 3);
+    }
+
     #[test]
     fn untranslated_line_is_marked() {
         let mut m = module();
@@ -551,7 +676,7 @@ mod tests {
             assert_eq!(l.tr, "Hello");
             assert_eq!(l.src, "Привіт");
         }
-        sh.lock().unwrap().line.as_mut().unwrap().shown = true;
+        sh.lock().unwrap().line.as_mut().unwrap().shown_at = Some(Instant::now());
         handle_message(&sh, r#"{"t":"clear"}"#);
         assert!(sh.lock().unwrap().line.is_none(), "clear має прибрати рядок");
     }
